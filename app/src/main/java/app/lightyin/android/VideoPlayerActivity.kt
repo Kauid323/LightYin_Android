@@ -39,7 +39,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.VideoListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
@@ -122,6 +121,7 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 }
 
+@OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun VerticalFeed(videos: List<VideoItem>, first: Int, back: () -> Unit) {
     val context = LocalContext.current
@@ -166,19 +166,16 @@ private fun VerticalFeed(videos: List<VideoItem>, first: Int, back: () -> Unit) 
                 if (playbackState == Player.STATE_READY) length = player.duration.coerceAtLeast(0L)
             }
             override fun onPlayerError(error: PlaybackException) { failed = true; buffering = false }
+            override fun onRenderedFirstFrame() { firstFrame = true }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
                         reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)) paused = true
             }
         }
-        val videoListener = object : VideoListener {
-            override fun onRenderedFirstFrame() { firstFrame = true }
-        }
         player.addListener(listener)
-        player.addVideoListener(videoListener)
         player.setMediaItem(MediaItem.Builder().setMediaId(video.id).setUri(video.playUrl).build(), position)
         player.prepare()
-        onDispose { player.removeListener(listener); player.removeVideoListener(videoListener) }
+        onDispose { player.removeListener(listener) }
     }
     LaunchedEffect(muted) { player.volume = if (muted) 0f else 1f }
     LaunchedEffect(video.id, foreground, paused, retry) {

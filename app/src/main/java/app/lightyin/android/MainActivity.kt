@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,6 +103,7 @@ private fun LightYinApp(
     onPlay: (List<VideoItem>, Int) -> Unit,
     onLogin: () -> Unit,
 ) {
+    val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var homeSubtab by remember { mutableIntStateOf(0) }
     var refreshToken by remember { mutableIntStateOf(0) }
@@ -200,7 +202,7 @@ private fun LightYinApp(
                 loading = loading,
                 padding = padding,
                 onSelect = { category ->
-                    startActivity(Intent(this@MainActivity, CategoryActivity::class.java)
+                    context.startActivity(Intent(context, CategoryActivity::class.java)
                         .putExtra(CategoryActivity.EXTRA_CHANNEL, category.channel)
                         .putExtra(CategoryActivity.EXTRA_TITLE, category.title))
                 },
@@ -356,13 +358,13 @@ private fun MinePage(padding: PaddingValues, onLogin: () -> Unit) {
     }
 }
 
-private fun compactCount(value: Long): String = when {
+internal fun compactCount(value: Long): String = when {
     value >= 10_000_000 -> "${String.format("%.1f", value / 10_000_000.0).removeSuffix(".0")}千万"
     value >= 10_000 -> "${String.format("%.1f", value / 10_000.0).removeSuffix(".0")}万"
     else -> value.toString()
 }
 
-private fun formatDuration(durationMs: Long): String {
+internal fun formatDuration(durationMs: Long): String {
     val seconds = (durationMs / 1000L).coerceAtLeast(0)
     return String.format("%d:%02d", seconds / 60, seconds % 60)
 }
