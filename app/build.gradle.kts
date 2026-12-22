@@ -45,6 +45,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.9.4")
     implementation("androidx.media3:media3-exoplayer:1.9.4")
     implementation("androidx.media3:media3-ui:1.9.4")
+    implementation("org.jetbrains.compose.animation:animation:1.13.0")
     implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
     implementation("org.jetbrains.compose.ui:ui:1.13.0")
     implementation("org.jetbrains.compose.ui:ui-tooling-preview:1.13.0")

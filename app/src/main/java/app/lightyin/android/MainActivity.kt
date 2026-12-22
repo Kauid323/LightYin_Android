@@ -5,6 +5,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -187,27 +194,41 @@ private fun LightYinApp(
             }
         },
     ) { padding ->
-        when (selectedTab) {
-            0, 1 -> VideoFeed(
-                videos = feed.videos,
-                message = feed.message,
-                loading = loading,
-                contentPadding = padding,
-                nestedScroll = scrollBehavior.nestedScrollConnection,
-                onRefresh = { refreshToken++ },
-                onPlay = { index -> onPlay(feed.videos, index) },
-            )
-            2 -> DiscoverPage(
-                categories = categories,
-                loading = loading,
-                padding = padding,
-                onSelect = { category ->
-                    context.startActivity(Intent(context, CategoryActivity::class.java)
-                        .putExtra(CategoryActivity.EXTRA_CHANNEL, category.channel)
-                        .putExtra(CategoryActivity.EXTRA_TITLE, category.title))
-                },
-            )
-            else -> MinePage(padding, onLogin)
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                if (targetState >= initialState) {
+                    (slideInHorizontally(tween(240)) { it / 9 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(180)) { -it / 14 } + fadeOut(tween(160)))
+                } else {
+                    (slideInHorizontally(tween(240)) { -it / 9 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(180)) { it / 14 } + fadeOut(tween(160)))
+                }
+            },
+            label = "main-tab-transition",
+        ) { tab ->
+            when (tab) {
+                0, 1 -> VideoFeed(
+                    videos = feed.videos,
+                    message = feed.message,
+                    loading = loading,
+                    contentPadding = padding,
+                    nestedScroll = if (tab == selectedTab && tab < 2) scrollBehavior.nestedScrollConnection else null,
+                    onRefresh = { refreshToken++ },
+                    onPlay = { index -> onPlay(feed.videos, index) },
+                )
+                2 -> DiscoverPage(
+                    categories = categories,
+                    loading = loading,
+                    padding = padding,
+                    onSelect = { category ->
+                        context.startActivity(Intent(context, CategoryActivity::class.java)
+                            .putExtra(CategoryActivity.EXTRA_CHANNEL, category.channel)
+                            .putExtra(CategoryActivity.EXTRA_TITLE, category.title))
+                    },
+                )
+                else -> MinePage(padding, onLogin)
+            }
         }
     }
 }

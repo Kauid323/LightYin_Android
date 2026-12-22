@@ -4,6 +4,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -97,23 +104,34 @@ private fun SearchPage(onBack: () -> Unit, onPlay: (List<VideoItem>, Int) -> Uni
                     Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Search), contentDescription = "开始搜索")
                 }
             }
-            if (result.videos.isEmpty()) {
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    text = if (loading) "正在搜索…" else result.message.orEmpty(),
-                    style = MiuixTheme.textStyles.body2,
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                )
-            } else {
-                VideoFeed(
-                    videos = result.videos,
-                    message = result.message,
-                    loading = loading,
-                    contentPadding = PaddingValues(0.dp),
-                    nestedScroll = null,
-                    onRefresh = ::submit,
-                    onPlay = { index -> onPlay(result.videos, index) },
-                )
+            AnimatedContent(
+                targetState = result.videos.isNotEmpty(),
+                transitionSpec = {
+                    (fadeIn(tween(220)) + scaleIn(initialScale = 0.985f, animationSpec = tween(220))) togetherWith
+                        (fadeOut(tween(150)) + scaleOut(targetScale = 0.99f, animationSpec = tween(150)))
+                },
+                label = "search-results-transition",
+            ) { hasResults ->
+                if (!hasResults) {
+                    Column(Modifier.fillMaxSize()) {
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = if (loading) "正在搜索…" else result.message.orEmpty(),
+                            style = MiuixTheme.textStyles.body2,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                } else {
+                    VideoFeed(
+                        videos = result.videos,
+                        message = result.message,
+                        loading = loading,
+                        contentPadding = PaddingValues(0.dp),
+                        nestedScroll = null,
+                        onRefresh = ::submit,
+                        onPlay = { index -> onPlay(result.videos, index) },
+                    )
+                }
             }
         }
     }

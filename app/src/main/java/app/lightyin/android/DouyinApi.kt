@@ -144,7 +144,8 @@ object DouyinApi {
             val context = appContext ?: error("设备信息尚未初始化")
             params["device_id"] = deviceId
             params["iid"] = iid
-            params["openudid"] = context.getSharedPreferences("device_identity", Context.MODE_PRIVATE).getString("openudid", "").orEmpty()
+            val identity = context.getSharedPreferences("device_identity", Context.MODE_PRIVATE)
+            params["openudid"] = identity.getString("openudid", "").orEmpty()
             val query = params.entries.joinToString("&") { (k, v) -> "${encode(k)}=${encode(v)}" }
             val url = URL("https://$host$path?$query")
             val connection = url.openConnection() as HttpURLConnection
@@ -154,6 +155,7 @@ object DouyinApi {
             connection.setRequestProperty("User-Agent", COMMON_UA)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "gzip")
+            connection.setRequestProperty("x-tt-dt", identity.getString("device_token", "").orEmpty())
             DouyinSigner.headers(path, query, deviceId = deviceId, iid = iid, versionName = "26.3.6", deviceType = Build.MODEL)
                 .forEach(connection::setRequestProperty)
             try {

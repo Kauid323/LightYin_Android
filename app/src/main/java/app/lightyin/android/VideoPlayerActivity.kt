@@ -8,6 +8,14 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -209,19 +218,30 @@ private fun VerticalFeed(videos: List<VideoItem>, first: Int, back: () -> Unit) 
                     0f to Color.Black.copy(.52f), .19f to Color.Transparent,
                     .55f to Color.Transparent, 1f to Color.Black.copy(.88f),
                 )))
-                if (current) when {
-                    failed -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("视频加载失败", color = Color.White, style = MiuixTheme.textStyles.body1)
-                        TextButton(text = "重新播放", onClick = { paused = false; retry++ })
-                    }
-                    buffering -> CircularProgressIndicator(size = 36.dp)
-                    paused -> IconButton(onClick = { paused = false }, minWidth = 68.dp, minHeight = 68.dp,
-                        cornerRadius = 34.dp, backgroundColor = Color.Black.copy(.34f)) {
-                        Glyph(MiuixIcons.Symbol.Play, "继续播放", Modifier.size(36.dp))
-                    }
-                    else -> IconButton(onClick = { paused = true }, minWidth = 44.dp, minHeight = 44.dp,
-                        cornerRadius = 22.dp, backgroundColor = Color.Black.copy(.18f)) {
-                        Glyph(MiuixIcons.Symbol.Pause, "暂停播放", Modifier.size(22.dp))
+                if (current) {
+                    AnimatedContent(
+                        targetState = when { failed -> 2; buffering -> 3; paused -> 1; else -> 0 },
+                        transitionSpec = {
+                            (fadeIn(tween(160)) + scaleIn(initialScale = .82f, animationSpec = spring())) togetherWith
+                                (fadeOut(tween(120)) + scaleOut(targetScale = .88f, animationSpec = tween(120)))
+                        },
+                        label = "player-state-transition",
+                    ) { state ->
+                        when (state) {
+                            2 -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text("视频加载失败", color = Color.White, style = MiuixTheme.textStyles.body1)
+                                TextButton(text = "重新播放", onClick = { paused = false; retry++ })
+                            }
+                            3 -> CircularProgressIndicator(size = 36.dp)
+                            1 -> IconButton(onClick = { paused = false }, minWidth = 68.dp, minHeight = 68.dp,
+                                cornerRadius = 34.dp, backgroundColor = Color.Black.copy(.34f)) {
+                                Glyph(MiuixIcons.Symbol.Play, "继续播放", Modifier.size(36.dp))
+                            }
+                            else -> if (!failed && !buffering) IconButton(onClick = { paused = true }, minWidth = 44.dp, minHeight = 44.dp,
+                                cornerRadius = 22.dp, backgroundColor = Color.Black.copy(.18f)) {
+                                Glyph(MiuixIcons.Symbol.Pause, "暂停播放", Modifier.size(22.dp))
+                            }
+                        }
                     }
                 }
                 Box(Modifier.fillMaxSize().padding(safe).padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -270,9 +290,15 @@ private fun VideoActions(item: VideoItem, modifier: Modifier) {
     val prefs = remember { context.getSharedPreferences("local_video_actions", Context.MODE_PRIVATE) }
     var liked by remember(item.id) { mutableStateOf(prefs.getBoolean("like:${item.id}", false)) }
     var saved by remember(item.id) { mutableStateOf(prefs.contains("save:${item.id}")) }
+    val likeScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (liked) 1.16f else 1f,
+        animationSpec = spring(dampingRatio = .48f, stiffness = 420f),
+        label = "like-action-scale",
+    )
     Column(modifier.width(56.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Action(MiuixIcons.Symbol.LikeSelected, compactCount(item.likes + if (liked) 1L else 0L),
-            if (liked) "取消本机喜欢" else "本机喜欢", if (liked) Color(0xFFFF526E) else Color.White) {
+            if (liked) "取消本机喜欢" else "本机喜欢", if (liked) Color(0xFFFF526E) else Color.White,
+            iconModifier = Modifier.size(29.dp).graphicsLayer { scaleX = likeScale; scaleY = likeScale }) {
             liked = !liked
             prefs.edit().putBoolean("like:${item.id}", liked).apply()
         }
@@ -299,10 +325,17 @@ private fun VideoActions(item: VideoItem, modifier: Modifier) {
 }
 
 @Composable
-private fun Action(icon: VariableSymbol, label: String, description: String, tint: Color = Color.White, click: () -> Unit) {
+private fun Action(
+    icon: VariableSymbol,
+    label: String,
+    description: String,
+    tint: Color = Color.White,
+    iconModifier: Modifier = Modifier.size(29.dp),
+    click: () -> Unit,
+) {
     IconButton(onClick = click, minHeight = 56.dp, minWidth = 52.dp) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Glyph(icon, description, Modifier.size(29.dp), tint)
+            Glyph(icon, description, iconModifier, tint)
             Text(label, color = Color.White, style = MiuixTheme.textStyles.footnote2, maxLines = 1)
         }
     }
