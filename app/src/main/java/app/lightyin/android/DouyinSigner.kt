@@ -27,7 +27,7 @@ object DouyinSigner {
     )
     private val argusSignKey = hex("ac1adaae95a7af94a5114ab3b3a97dd80050aa0a39314c40528caec95256c28c")
     private val simonKey = hex("fc78e0a9657a0c748ce51559903ccf03510e51d3cff232d71343e88a321c5304")
-    private val ttEncryptConstant = hex("4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aaddd58")
+    private val ttEncryptConstant = hex("4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58")
 
     fun ttEncrypt(data: ByteArray): ByteArray {
         require(data.isNotEmpty()) { "ttEncrypt input cannot be empty" }
@@ -265,6 +265,9 @@ object DouyinSigner {
     private fun littleLong(data: ByteArray, offset: Int): Long { var out = 0L; for (i in 0 until 8) out = out or ((data[offset + i].toLong() and 0xffL) shl (i * 8)); return out }
     private fun putLittleLong(data: ByteArray, offset: Int, value: Long) { for (i in 0 until 8) data[offset + i] = (value ushr (i * 8)).toByte() }
     private fun md5(data: ByteArray): ByteArray = MessageDigest.getInstance("MD5").digest(data)
-    private fun hex(value: String): ByteArray = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    private fun hex(value: String): ByteArray {
+        require(value.length % 2 == 0) { "hex string must have an even length" }
+        return value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    }
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
 }

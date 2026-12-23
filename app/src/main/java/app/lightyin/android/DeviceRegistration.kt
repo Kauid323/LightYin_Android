@@ -7,6 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -154,5 +155,5 @@ internal object DeviceRegistration {
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
     private fun md5Hex(value: String): String = MessageDigest.getInstance("MD5")
-        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(Locale.ROOT, it) }
 }
