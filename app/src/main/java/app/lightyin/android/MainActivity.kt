@@ -29,8 +29,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,7 +41,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -114,40 +117,40 @@ private fun LightYinApp(
     var selectedTab by remember { mutableIntStateOf(0) }
     var homeSubtab by remember { mutableIntStateOf(0) }
     var refreshToken by remember { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
-    var feed by remember { mutableStateOf(FeedResult(emptyList(), "正在加载视频…")) }
+    var feed by remember(selectedTab, homeSubtab, refreshToken) { mutableStateOf(FeedResult(emptyList())) }
     var categories by remember { mutableStateOf<List<DiscoverCategory>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
-
-    fun reload() {
-        scope.launch {
-            loading = true
-            feed = try {
-                when (selectedTab) {
-                    0 -> DouyinApi.homeFeed(documentary = homeSubtab == 1)
-                    1 -> DouyinApi.followingFeed()
-                    else -> feed
-                }
-            } catch (e: Exception) {
-                FeedResult(emptyList(), e.message ?: "连接失败，请检查网络后重试。")
-            } finally {
-                loading = false
-            }
-        }
-    }
+    var loading by remember(selectedTab, homeSubtab, refreshToken) { mutableStateOf(true) }
+    var feedRefreshIndex by remember(selectedTab, homeSubtab, refreshToken) { mutableIntStateOf(1) }
 
     LaunchedEffect(selectedTab, homeSubtab, refreshToken) {
         when (selectedTab) {
-            0, 1 -> reload()
+            0, 1 -> feed = try {
+                if (selectedTab == 0) DouyinApi.homeFeed(documentary = homeSubtab == 1)
+                else DouyinApi.followingFeed()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FeedResult(emptyList(), e.message ?: "连接失败，请检查网络后重试。")
+            }
             2 -> if (categories.isEmpty()) {
-                loading = true
                 try {
                     categories = DouyinApi.discoverCategories()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     categories = emptyList()
-                } finally { loading = false }
+                }
             }
         }
+        loading = false
+    }
+
+    suspend fun loadMore() {
+        val nextIndex = feedRefreshIndex + 1
+        val page = DouyinApi.homeFeedPage(nextIndex, feed.cursor)
+        val merged = (feed.videos + page.videos).distinctBy { it.id }
+        feed = page.copy(videos = merged, message = null, hasMore = page.hasMore && merged.size > feed.videos.size)
+        feedRefreshIndex = nextIndex
     }
 
     val scrollBehavior = MiuixScrollBehavior()
@@ -216,6 +219,7 @@ private fun LightYinApp(
                     nestedScroll = if (tab == selectedTab && tab < 2) scrollBehavior.nestedScrollConnection else null,
                     onRefresh = { refreshToken++ },
                     onPlay = { index -> onPlay(feed.videos, index) },
+                    onLoadMore = if (tab == 0 && selectedTab == 0 && homeSubtab == 0 && feed.hasMore) ::loadMore else null,
                 )
                 2 -> DiscoverPage(
                     categories = categories,
@@ -242,6 +246,7 @@ internal fun VideoFeed(
     nestedScroll: androidx.compose.ui.input.nestedscroll.NestedScrollConnection?,
     onRefresh: () -> Unit,
     onPlay: (Int) -> Unit = {},
+    onLoadMore: (suspend () -> Unit)? = null,
 ) {
     if (videos.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.Center) {
@@ -259,14 +264,44 @@ internal fun VideoFeed(
         }
         return
     }
+    val gridState = rememberLazyStaggeredGridState()
+    var retry by remember { mutableIntStateOf(0) }
+    var loadingMore by remember(videos.size) { mutableStateOf(false) }
+    var loadFailed by remember(videos.size) { mutableStateOf(false) }
+    val loadNext by rememberUpdatedState(onLoadMore)
+    if (onLoadMore != null) {
+        LaunchedEffect(gridState, videos.size, retry) {
+            snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.index >= videos.size - 4 } }.first { it }
+            loadingMore = true
+            loadFailed = false
+            try {
+                loadNext?.invoke()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                loadFailed = true
+            } finally {
+                loadingMore = false
+            }
+        }
+    }
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(2),
+        state = gridState,
         modifier = Modifier.fillMaxSize().padding(contentPadding).then(if (nestedScroll != null) Modifier.nestedScroll(nestedScroll) else Modifier),
         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalItemSpacing = 10.dp,
     ) {
         itemsIndexed(videos, key = { _, video -> video.id }) { index, video -> VideoCard(video) { onPlay(index) } }
+        if (onLoadMore != null && (loadingMore || loadFailed)) {
+            item(span = StaggeredGridItemSpan.FullLine) {
+                Box(Modifier.fillMaxWidth().clickable(enabled = loadFailed) { retry++ }.padding(16.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(if (loadFailed) "加载失败，点此重试" else "正在加载更多…", style = MiuixTheme.textStyles.body2)
+                }
+            }
+        }
     }
 }
 
@@ -277,7 +312,7 @@ private fun VideoCard(video: VideoItem, onClick: () -> Unit) {
         cornerRadius = 16.dp,
         insideMargin = PaddingValues(0.dp),
     ) {
-        val ratio = video.aspectRatio.takeIf { it.isFinite() && it in 0.4f..1.8f } ?: 0.78f
+        val ratio = video.aspectRatio.takeIf { it.isFinite() && it > 0f } ?: 0.78f
         Box(
             modifier = Modifier.fillMaxWidth().padding(5.dp).aspectRatio(ratio).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.surfaceVariant),
         ) {

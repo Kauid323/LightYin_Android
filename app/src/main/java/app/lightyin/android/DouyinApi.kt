@@ -24,7 +24,14 @@ data class VideoItem(
     val pageUrl: String = "",
 )
 
-data class FeedResult(val videos: List<VideoItem>, val message: String? = null)
+data class FeedResult(
+    val videos: List<VideoItem>,
+    val message: String? = null,
+    val cursor: Long = 0L,
+    val hasMore: Boolean = false,
+)
+data class CommentItem(val id: String, val author: String, val text: String, val likes: Long)
+data class CommentPage(val comments: List<CommentItem>, val total: Long?, val cursor: Long, val hasMore: Boolean)
 
 data class DiscoverCategory(val title: String, val channel: String, val subtitle: String, val image: String)
 
@@ -55,7 +62,34 @@ object DouyinApi {
         }
         FeedResult(videos, if (videos.isEmpty()) root.string("status_msg") ?: "纪录片频道暂时没有内容。" else null)
     } else {
-        requestFeed(path = "/yumme/v2/feed/", channel = "dual_col_feed", host = HOST)
+        homeFeedPage(refreshIndex = 1)
+    }
+
+    suspend fun homeFeedPage(refreshIndex: Int, maxCursor: Long = 0L): FeedResult =
+        requestFeed(path = "/yumme/v2/feed/", channel = "dual_col_feed", host = HOST,
+            refreshIndex = refreshIndex, maxCursor = maxCursor)
+
+    suspend fun comments(awemeId: String, cursor: Long = 0L, count: Int = 20): CommentPage {
+        val params = commonParams().apply {
+            put("aweme_id", awemeId)
+            put("cursor", cursor.toString())
+            put("count", count.toString())
+        }
+        val root = parseRoot(get("$HOST/yumme/v2/comment/list/", params))
+        if ((root.int("status_code") ?: 0) != 0 || (!root.has("comments") && root.long("total") != 0L)) {
+            throw ApiException(root.string("status_msg")?.takeIf { it.isNotBlank() } ?: "评论加载失败")
+        }
+        val comments = root.array("comments").mapIndexedNotNull { index, element ->
+            if (!element.isJsonObject) return@mapIndexedNotNull null
+            val item = element.asJsonObject
+            val user = item.obj("user")
+            val text = item.string("text")?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+            CommentItem(item.string("cid")?.takeIf { it.isNotBlank() } ?: "$awemeId:$cursor:$index",
+                user?.string("nickname") ?: "抖音精选用户", text, item.long("digg_count") ?: 0L)
+        }.distinctBy { it.id }
+        val next = root.long("cursor") ?: 0L
+        return CommentPage(comments, root.long("total"), next,
+            root.hasMore(default = false) && next != 0L && next != cursor && comments.isNotEmpty())
     }
 
     suspend fun followingFeed(): FeedResult = requestFeed(
@@ -105,24 +139,28 @@ object DouyinApi {
         return FeedResult(items, if (items.isEmpty()) "没有找到相关视频" else null)
     }
 
-    private suspend fun requestFeed(path: String, channel: String, host: String): FeedResult {
+    private suspend fun requestFeed(path: String, channel: String, host: String,
+                                    refreshIndex: Int = 1, maxCursor: Long = 0L): FeedResult {
         val params = commonParams().apply {
             put("channel_name", channel)
             put("pull_type", "0")
-            put("max_cursor", "0")
+            put("max_cursor", maxCursor.toString())
             put("min_cursor", "0")
             put("count", "20")
-            put("refresh_index", "1")
+            put("refresh_index", refreshIndex.toString())
         }
         val body = get("$host$path", params)
         val root = parseRoot(body)
-        if (root.int("status_code") == 2483) {
-            return FeedResult(emptyList(), root.string("status_msg") ?: "当前内容需要登录")
+        val statusCode = root.int("status_code") ?: 0
+        if (statusCode != 0 || root.size() == 0) {
+            val fallback = if (statusCode == 2483) "当前内容需要登录" else "视频加载失败，请稍后重试。"
+            throw ApiException(root.string("status_msg")?.takeIf { it.isNotBlank() } ?: fallback)
         }
         val source = root.array("feed_items").ifEmpty { root.array("aweme_list") }
         val items = source.mapNotNull { e ->
-            val obj = if (e.isJsonObject && e.asJsonObject.has("video")) e.asJsonObject.get("video") else e
-            toVideo(obj)
+            if (!e.isJsonObject) return@mapNotNull null
+            val item = e.asJsonObject
+            toVideo(if (item.has("aweme_id")) item else item.obj("video") ?: return@mapNotNull null)
         }.distinctBy { it.id }
         if (items.isEmpty()) {
             val status = root.string("status_msg")
@@ -133,7 +171,8 @@ object DouyinApi {
             }
             return FeedResult(emptyList(), msg)
         }
-        return FeedResult(items)
+        return FeedResult(items, cursor = root.long("max_cursor") ?: 0L,
+            hasMore = root.hasMore(default = true))
     }
 
     private suspend fun get(baseUrl: String, params: LinkedHashMap<String, String>): String =
@@ -208,11 +247,19 @@ object DouyinApi {
             likes = stats?.long("digg_count") ?: 0L,
             comments = stats?.long("comment_count") ?: 0L,
             playUrl = video.obj("play_addr")?.firstUrl().orEmpty(),
-            aspectRatio = ((video.int("width") ?: 9).toFloat() /
-                (video.int("height") ?: 16).coerceAtLeast(1)).coerceIn(0.4f, 1.8f),
+            aspectRatio = video.ratio() ?: video.obj("cover")?.ratio() ?: 0.78f,
             pageUrl = "https://www.iesdouyin.com/share/video/$id/",
         )
     }
+
+    private fun JsonObject.ratio(): Float? {
+        val width = int("width")?.takeIf { it > 0 } ?: return null
+        val height = int("height")?.takeIf { it > 0 } ?: return null
+        return width.toFloat() / height
+    }
+
+    private fun JsonObject.hasMore(default: Boolean): Boolean =
+        int("has_more")?.let { it != 0 } ?: string("has_more")?.toBooleanStrictOrNull() ?: default
 
     private fun parseRoot(body: String): JsonObject = try {
         JsonParser.parseString(body).takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()

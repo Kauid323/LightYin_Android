@@ -2,7 +2,6 @@ package app.lightyin.android
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -19,6 +18,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,11 +53,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.*
+import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.*
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
@@ -93,6 +96,7 @@ internal fun ComponentActivity.openPlayer(videos: List<VideoItem>, index: Int) {
 class VideoPlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DouyinApi.initialize(this)
         enableEdgeToEdge()
         immersive()
         val name = intent.getStringExtra("queue")?.takeIf { it.matches(Regex("feed[A-Za-z0-9]+\\.json")) }
@@ -154,6 +158,7 @@ private fun VerticalFeed(videos: List<VideoItem>, first: Int, back: () -> Unit) 
     var buffering by remember(video.id) { mutableStateOf(true) }
     var failed by remember(video.id) { mutableStateOf(false) }
     var retry by remember(video.id) { mutableIntStateOf(0) }
+    var commentsShown by remember(video.id) { mutableStateOf(false) }
     DisposableEffect(player, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -256,7 +261,9 @@ private fun VerticalFeed(videos: List<VideoItem>, first: Int, back: () -> Unit) 
                                 if (muted) "打开声音" else "静音")
                         }
                     }
-                    VideoActions(item, Modifier.align(Alignment.BottomEnd).padding(bottom = 62.dp))
+                    VideoActions(item, Modifier.align(Alignment.BottomEnd).padding(bottom = 62.dp)) {
+                        if (current) commentsShown = true
+                    }
                     Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 4.dp)) {
                         Row(Modifier.padding(end = 64.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (item.avatarUrl.isNotBlank()) {
@@ -276,6 +283,77 @@ private fun VerticalFeed(videos: List<VideoItem>, first: Int, back: () -> Unit) 
                 }
             }
         }
+        CommentSheet(video, commentsShown) { commentsShown = false }
+    }
+}
+
+@Composable
+private fun CommentSheet(video: VideoItem, shown: Boolean, dismiss: () -> Unit) {
+    var page by remember(video.id) { mutableStateOf<CommentPage?>(null) }
+    var request by remember(video.id) { mutableStateOf<Long?>(null) }
+    var error by remember(video.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(video.id, shown, request) {
+        if (!shown) {
+            request = null
+            return@LaunchedEffect
+        }
+        val previous = page
+        val cursor = request ?: if (previous == null && error == null) 0L else return@LaunchedEffect
+        error = null
+        try {
+            val next = DouyinApi.comments(video.id, cursor)
+            val existing = previous?.comments.orEmpty()
+            val merged = (existing + next.comments).distinctBy { it.id }
+            page = next.copy(comments = merged, total = next.total ?: previous?.total,
+                hasMore = next.hasMore && merged.size > existing.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = (e as? ApiException)?.message ?: "评论加载失败，请检查网络。"
+        }
+        request = null
+    }
+
+    val total = page?.total ?: video.comments
+    OverlayBottomSheet(
+        title = if (total > 0) "评论 · ${compactCount(total)}" else "评论",
+        show = shown,
+        onDismissRequest = dismiss,
+        endAction = { IconButton(onClick = dismiss) { Glyph(MiuixIcons.Symbol.Close1, "关闭评论") } },
+    ) {
+        val result = page
+        val failure = error
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 480.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            items(result?.comments.orEmpty(), key = { it.id }) { comment ->
+                Column(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(comment.author, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        if (comment.likes > 0) Text("♡ ${compactCount(comment.likes)}", style = MiuixTheme.textStyles.footnote2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                    Text(comment.text, modifier = Modifier.padding(top = 4.dp), style = MiuixTheme.textStyles.body1)
+                }
+            }
+            item {
+                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    when {
+                        failure != null -> {
+                            Text(failure, style = MiuixTheme.textStyles.body2)
+                            TextButton(text = "重试", onClick = { request = result?.cursor ?: 0L })
+                        }
+                        result == null || request != null -> CircularProgressIndicator(size = 30.dp)
+                        result.comments.isEmpty() -> Text("还没有评论", style = MiuixTheme.textStyles.body1)
+                        result.hasMore -> TextButton(text = "加载更多评论", onClick = { request = result.cursor })
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -285,7 +363,7 @@ private fun Glyph(symbol: VariableSymbol, label: String?, modifier: Modifier = M
 }
 
 @Composable
-private fun VideoActions(item: VideoItem, modifier: Modifier) {
+private fun VideoActions(item: VideoItem, modifier: Modifier, onComments: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local_video_actions", Context.MODE_PRIVATE) }
     var liked by remember(item.id) { mutableStateOf(prefs.getBoolean("like:${item.id}", false)) }
@@ -302,12 +380,7 @@ private fun VideoActions(item: VideoItem, modifier: Modifier) {
             liked = !liked
             prefs.edit().putBoolean("like:${item.id}", liked).apply()
         }
-        if (item.pageUrl.isNotEmpty()) {
-            Action(MiuixIcons.Symbol.Messages, compactCount(item.comments), "在原页面查看评论") {
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.pageUrl))) }
-                    .onFailure { Toast.makeText(context, "未找到可打开原页面的应用", Toast.LENGTH_SHORT).show() }
-            }
-        }
+        Action(MiuixIcons.Symbol.Messages, compactCount(item.comments), "查看评论", click = onComments)
         Action(if (saved) MiuixIcons.Symbol.FavoritesFill else MiuixIcons.Symbol.Favorites,
             if (saved) "已收藏" else "收藏", "本机收藏", if (saved) Color(0xFFFFCF57) else Color.White) {
             saved = !saved
