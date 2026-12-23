@@ -55,6 +55,7 @@ object DouyinSigner {
         versionName: String,
         deviceType: String = "Android",
         aid: Int = DEFAULT_AID,
+        cookie: String? = null,
     ): Map<String, String> {
         require(deviceId.isNotBlank()) { "deviceId must be provided by the caller" }
         require(iid.isNotBlank()) { "iid must be provided by the caller" }
@@ -62,7 +63,7 @@ object DouyinSigner {
         val ts = System.currentTimeMillis() / 1000L
         val signedUrl = path + if (query.isEmpty()) "" else "?$query"
         return linkedMapOf(
-            "X-Gorgon" to xGorgon(signedUrl, body, ts),
+            "X-Gorgon" to xGorgon(signedUrl, body, ts, cookie),
             "X-Khronos" to ts.toString(),
             "X-Argus" to xArgus(signedUrl, body, ts, deviceId, versionName, deviceType, aid),
             "X-Ladon" to xLadon(ts, aid),
@@ -71,10 +72,11 @@ object DouyinSigner {
         )
     }
 
-    private fun xGorgon(url: String, body: ByteArray?, ts: Long): String {
+    private fun xGorgon(url: String, body: ByteArray?, ts: Long, cookie: String?): String {
         val input = md5(url.toByteArray(StandardCharsets.UTF_8)).toHex() +
             (if (body != null && body.isNotEmpty()) md5(body).toHex() else "0".repeat(32)) +
-            "0".repeat(64)
+            (if (!cookie.isNullOrEmpty()) md5(cookie.toByteArray(StandardCharsets.UTF_8)).toHex() else "0".repeat(32)) +
+            "0".repeat(32)
         val plain = ByteArray(20)
         for (i in 0 until 12) plain[i] = input.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         plain[12] = 0

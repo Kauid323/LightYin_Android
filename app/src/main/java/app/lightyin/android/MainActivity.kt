@@ -120,7 +120,6 @@ private fun LightYinApp(
     var feed by remember(selectedTab, homeSubtab, refreshToken) { mutableStateOf(FeedResult(emptyList())) }
     var categories by remember { mutableStateOf<List<DiscoverCategory>>(emptyList()) }
     var loading by remember(selectedTab, homeSubtab, refreshToken) { mutableStateOf(true) }
-    var feedRefreshIndex by remember(selectedTab, homeSubtab, refreshToken) { mutableIntStateOf(1) }
 
     LaunchedEffect(selectedTab, homeSubtab, refreshToken) {
         when (selectedTab) {
@@ -146,11 +145,10 @@ private fun LightYinApp(
     }
 
     suspend fun loadMore() {
-        val nextIndex = feedRefreshIndex + 1
-        val page = DouyinApi.homeFeedPage(nextIndex, feed.cursor)
+        // 翻页与首次刷新使用相同的 refresh_index，避免每次滑动都递增标记触发风控。
+        val page = DouyinApi.homeFeedPage(1, feed.cursor)
         val merged = (feed.videos + page.videos).distinctBy { it.id }
         feed = page.copy(videos = merged, message = null, hasMore = page.hasMore && merged.size > feed.videos.size)
-        feedRefreshIndex = nextIndex
     }
 
     val scrollBehavior = MiuixScrollBehavior()
@@ -231,7 +229,19 @@ private fun LightYinApp(
                             .putExtra(CategoryActivity.EXTRA_TITLE, category.title))
                     },
                 )
-                else -> MinePage(padding, onLogin)
+                else -> MinePage(
+                    padding = padding,
+                    onLogin = onLogin,
+                    onResetDevice = {
+                        DouyinApi.resetDeviceIdentity()
+                        android.widget.Toast.makeText(
+                            context.applicationContext,
+                            "已重置设备标识，下次请求会重新注册设备。",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                        refreshToken++
+                    },
+                )
             }
         }
     }
@@ -267,19 +277,19 @@ internal fun VideoFeed(
     val gridState = rememberLazyStaggeredGridState()
     var retry by remember { mutableIntStateOf(0) }
     var loadingMore by remember(videos.size) { mutableStateOf(false) }
-    var loadFailed by remember(videos.size) { mutableStateOf(false) }
+    var loadError by remember(videos.size) { mutableStateOf<String?>(null) }
     val loadNext by rememberUpdatedState(onLoadMore)
     if (onLoadMore != null) {
         LaunchedEffect(gridState, videos.size, retry) {
             snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.index >= videos.size - 4 } }.first { it }
             loadingMore = true
-            loadFailed = false
+            loadError = null
             try {
                 loadNext?.invoke()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                loadFailed = true
+            } catch (e: Exception) {
+                loadError = (e as? ApiException)?.message ?: e.message ?: "加载失败"
             } finally {
                 loadingMore = false
             }
@@ -294,11 +304,14 @@ internal fun VideoFeed(
         verticalItemSpacing = 10.dp,
     ) {
         itemsIndexed(videos, key = { _, video -> video.id }) { index, video -> VideoCard(video) { onPlay(index) } }
-        if (onLoadMore != null && (loadingMore || loadFailed)) {
+        if (onLoadMore != null && (loadingMore || loadError != null)) {
             item(span = StaggeredGridItemSpan.FullLine) {
-                Box(Modifier.fillMaxWidth().clickable(enabled = loadFailed) { retry++ }.padding(16.dp),
+                Box(Modifier.fillMaxWidth().clickable(enabled = loadError != null) { retry++ }.padding(16.dp),
                     contentAlignment = Alignment.Center) {
-                    Text(if (loadFailed) "加载失败，点此重试" else "正在加载更多…", style = MiuixTheme.textStyles.body2)
+                    Text(
+                        text = loadError?.let { "$it\n点此重试" } ?: "正在加载更多…",
+                        style = MiuixTheme.textStyles.body2,
+                    )
                 }
             }
         }
@@ -395,16 +408,23 @@ private fun DiscoverPage(
 }
 
 @Composable
-private fun MinePage(padding: PaddingValues, onLogin: () -> Unit) {
+private fun MinePage(padding: PaddingValues, onLogin: () -> Unit, onResetDevice: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(padding).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(18.dp)) {
             Text(text = "轻音", style = MiuixTheme.textStyles.title2)
             Spacer(Modifier.height(6.dp))
             Text(text = "抖音精选账号", style = MiuixTheme.textStyles.subtitle)
             Spacer(Modifier.height(6.dp))
-            Text(text = "打开官方应用登录", style = MiuixTheme.textStyles.body2.copy(color = MiuixTheme.colorScheme.primary),
+            Text(text = "手机号验证码登录", style = MiuixTheme.textStyles.body2.copy(color = MiuixTheme.colorScheme.primary),
                 modifier = Modifier.clickable(onClick = onLogin).padding(vertical = 8.dp))
-            Text(text = "官方应用登录后，账号状态不会自动共享给轻音。", style = MiuixTheme.textStyles.footnote1)
+            Text(text = "验证码登录在轻音内完成；也可以打开抖音精选官方应用登录。", style = MiuixTheme.textStyles.footnote1)
+        }
+        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(18.dp)) {
+            Text(text = "设备与风控", style = MiuixTheme.textStyles.subtitle)
+            Spacer(Modifier.height(5.dp))
+            Text(text = "频繁出现滑块验证时，可以重置本机设备标识，下次请求会重新注册设备。", style = MiuixTheme.textStyles.body2)
+            Text(text = "重置设备标识", style = MiuixTheme.textStyles.body2.copy(color = MiuixTheme.colorScheme.primary),
+                modifier = Modifier.clickable(onClick = onResetDevice).padding(vertical = 8.dp))
         }
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(18.dp)) {
             Text(text = "观看记录", style = MiuixTheme.textStyles.subtitle)

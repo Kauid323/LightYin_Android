@@ -7,6 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -17,10 +18,19 @@ internal object DeviceRegistration {
     private const val PATH = "/service/2/device_register/"
     private const val PREFS = "device_identity"
     private const val REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    private const val RETRY_INTERVAL_MS = 3L * 60L * 1000L
+    private const val RETRY_INTERVAL_WITH_CACHE_MS = 10L * 60L * 1000L
     private const val REGISTRATION_PROFILE = "python-reference-pixel6-v1"
-    private const val OPENUDID = "a1b2c3d4e5f60718"
+    /** 旧版本所有安装共用的 openudid，已被服务端风控，升级后必须换掉。 */
+    private const val LEGACY_OPENUDID = "a1b2c3d4e5f60718"
     private const val DEVICE_MODEL = "Pixel 6"
     private const val ARGUS_DEVICE_MODEL = "NX551J"
+
+    /** 清除本机设备标识；下次请求会用新的随机 openudid 重新注册。 */
+    @Synchronized
+    fun reset(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+    }
 
     @Synchronized
     fun getOrRegister(context: Context): Pair<String, String> {
@@ -30,16 +40,27 @@ internal object DeviceRegistration {
         val existingOpenudid = prefs.getString("openudid", null)
         val lastRegistration = prefs.getLong("last_registration_ms", 0L)
         val now = System.currentTimeMillis()
-        if (!existingId.isNullOrBlank() && !existingIid.isNullOrBlank() &&
+        val legacyIdentity = existingOpenudid == LEGACY_OPENUDID
+        val hasCachedIdentity = !legacyIdentity &&
+            !existingId.isNullOrBlank() && !existingIid.isNullOrBlank() &&
             !existingOpenudid.isNullOrBlank() &&
-            prefs.getString("registration_profile", null) == REGISTRATION_PROFILE &&
-            now - lastRegistration < REFRESH_INTERVAL_MS
-        ) return existingId to existingIid
-        if (prefs.getString("last_attempt_profile", null) == REGISTRATION_PROFILE &&
-            now - prefs.getLong("last_registration_attempt_ms", 0L) < 3L * 60L * 1000L
-        ) error(prefs.getString("last_registration_error", null) ?: "设备注册失败，请稍后重试")
+            prefs.getString("registration_profile", null) == REGISTRATION_PROFILE
+        if (hasCachedIdentity && now - lastRegistration < REFRESH_INTERVAL_MS) {
+            return existingId!! to existingIid!!
+        }
+        val retryWindow = if (hasCachedIdentity) RETRY_INTERVAL_WITH_CACHE_MS else RETRY_INTERVAL_MS
+        if (!legacyIdentity && prefs.getString("last_attempt_profile", null) == REGISTRATION_PROFILE &&
+            now - prefs.getLong("last_registration_attempt_ms", 0L) < retryWindow
+        ) {
+            // 已注册过的设备在刷新失败时优先继续使用缓存身份，避免业务请求彻底不可用。
+            if (hasCachedIdentity) return existingId!! to existingIid!!
+            error(prefs.getString("last_registration_error", null) ?: "设备注册失败，请稍后重试")
+        }
 
-        val openudid = OPENUDID
+        // 每个安装实例使用独立的 openudid，避免所有安装共用同一设备身份而被一起风控。
+        val openudid = existingOpenudid?.takeIf { it.isNotBlank() && it != LEGACY_OPENUDID }
+            ?: randomOpenudid()
+        prefs.edit().putString("openudid", openudid).apply()
         val nowSeconds = now / 1000L
         val seed = md5Hex(nowSeconds.toString()).take(16)
         val cdid = "01a8b9c0-${seed.substring(0, 4)}-${seed.substring(4, 8)}-${seed.substring(8, 12)}-${seed.substring(12, 16)}1234567890ab"
@@ -121,6 +142,7 @@ internal object DeviceRegistration {
         } catch (e: Exception) {
             val detail = "设备注册请求失败：${e.message ?: e.javaClass.simpleName}"
             prefs.edit().putString("last_registration_error", detail).apply()
+            if (hasCachedIdentity) return existingId!! to existingIid!!
             throw IllegalStateException(detail, e)
         } finally { connection.disconnect() }
         val payload = response.optJSONObject("data") ?: response.optJSONObject("result") ?: response
@@ -134,6 +156,7 @@ internal object DeviceRegistration {
             val idProblem = if (deviceId == "0" || iid == "0") "服务端返回 device_id=0 或 install_id=0" else "响应缺少有效设备标识"
             val detail = "设备注册失败（HTTP $responseCode）：$idProblem；$code"
             prefs.edit().putString("last_registration_error", detail).apply()
+            if (hasCachedIdentity) return existingId!! to existingIid!!
             error(detail)
         }
         val token = payload.optString("device_token", response.optString("device_token", ""))
@@ -154,6 +177,9 @@ internal object DeviceRegistration {
     }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+    private fun randomOpenudid(): String = ByteArray(8)
+        .also { SecureRandom().nextBytes(it) }
+        .joinToString("") { "%02x".format(Locale.ROOT, it) }
     private fun md5Hex(value: String): String = MessageDigest.getInstance("MD5")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(Locale.ROOT, it) }
 }

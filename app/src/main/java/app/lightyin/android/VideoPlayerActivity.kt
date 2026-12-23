@@ -350,6 +350,11 @@ private fun CommentSheet(video: VideoItem, shown: Boolean, dismiss: () -> Unit) 
                         result == null || request != null -> CircularProgressIndicator(size = 30.dp)
                         result.comments.isEmpty() -> Text("还没有评论", style = MiuixTheme.textStyles.body1)
                         result.hasMore -> TextButton(text = "加载更多评论", onClick = { request = result.cursor })
+                        result.note != null -> Text(
+                            result.note,
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
                     }
                 }
             }
