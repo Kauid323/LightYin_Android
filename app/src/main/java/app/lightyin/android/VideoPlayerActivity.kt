@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +58,8 @@ import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.*
@@ -265,14 +269,8 @@ private fun VerticalFeed(videos: List<VideoItem>, first: Int, back: () -> Unit) 
                         if (current) commentsShown = true
                     }
                     Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 4.dp)) {
-                        Row(Modifier.padding(end = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (item.avatarUrl.isNotBlank()) {
-                                AsyncImage(item.avatarUrl, null, Modifier.size(34.dp).clip(CircleShape), contentScale = ContentScale.Crop)
-                            } else Glyph(MiuixIcons.Symbol.Profile, null, Modifier.size(32.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text(item.author, color = Color.White, style = MiuixTheme.textStyles.subtitle.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        AuthorLink(item.userId, item.secUserId, item.author, item.avatarUrl,
+                            showName = true, modifier = Modifier.padding(end = 64.dp))
                         Text(item.title, modifier = Modifier.padding(end = 64.dp, top = 8.dp, bottom = 6.dp),
                             style = MiuixTheme.textStyles.body1, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Timeline(if (current) position else 0L, if (current) length else item.durationMs, current && !failed) {
@@ -283,36 +281,73 @@ private fun VerticalFeed(videos: List<VideoItem>, first: Int, back: () -> Unit) 
                 }
             }
         }
-        CommentSheet(video, commentsShown) { commentsShown = false }
+        key(video.id) {
+            CommentSheet(video, commentsShown, foreground) { commentsShown = false }
+        }
     }
 }
 
 @Composable
-private fun CommentSheet(video: VideoItem, shown: Boolean, dismiss: () -> Unit) {
-    var page by remember(video.id) { mutableStateOf<CommentPage?>(null) }
-    var request by remember(video.id) { mutableStateOf<Long?>(null) }
-    var error by remember(video.id) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(video.id, shown, request) {
-        if (!shown) {
-            request = null
-            return@LaunchedEffect
+private fun AuthorLink(
+    userId: String?, secUserId: String?, name: String, avatarUrl: String,
+    showName: Boolean, modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var imageFailed by remember(avatarUrl) { mutableStateOf(false) }
+    val link = if (userId.isNullOrBlank() && secUserId.isNullOrBlank()) Modifier else {
+        Modifier.clickable(role = Role.Button, onClickLabel = "查看${name}的主页") {
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                UserDetailActivity.open(context, userId.orEmpty(), secUserId.orEmpty(), name, avatarUrl)
+            }
         }
+    }
+    Row(modifier.then(link).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+        val avatar = Modifier.size(if (showName) 34.dp else 40.dp).clip(CircleShape)
+        val description = if (showName) null else "${name}的头像"
+        if (avatarUrl.isNotBlank() && !imageFailed) {
+            AsyncImage(avatarUrl, description, avatar, contentScale = ContentScale.Crop, onError = { imageFailed = true })
+        } else Glyph(MiuixIcons.Symbol.Profile, description, avatar)
+        if (showName) {
+            Spacer(Modifier.width(10.dp))
+            Text(name, color = Color.White, style = MiuixTheme.textStyles.subtitle.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun CommentSheet(video: VideoItem, shown: Boolean, foreground: Boolean, dismiss: () -> Unit) {
+    val listState = rememberLazyListState()
+    val inForeground by rememberUpdatedState(foreground)
+    var page by remember { mutableStateOf<CommentPage?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    // 每个游标只发起一次请求；从主页返回时继续监听，不重新请求已加载的页面。
+    LaunchedEffect(video.id, shown, page?.cursor, error) {
+        if (!shown || error != null) return@LaunchedEffect
         val previous = page
-        val cursor = request ?: if (previous == null && error == null) 0L else return@LaunchedEffect
-        error = null
+        if (previous != null && !previous.hasMore) return@LaunchedEffect
+        val existing = previous?.comments.orEmpty()
+        val cursor = previous?.cursor ?: 0L
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            inForeground && (previous == null ||
+                (layout.totalItemsCount == existing.size + 1 &&
+                    (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= (existing.size - 3).coerceAtLeast(0)))
+        }.first { it }
         try {
-            val next = DouyinApi.comments(video.id, cursor)
-            val existing = previous?.comments.orEmpty()
+            val next = DouyinApi.comments(video.id, cursor, fromWeb = previous?.fromWeb ?: false)
+            ensureActive()
             val merged = (existing + next.comments).distinctBy { it.id }
             page = next.copy(comments = merged, total = next.total ?: previous?.total,
-                hasMore = next.hasMore && merged.size > existing.size)
+                hasMore = next.hasMore && next.cursor > cursor && merged.size > existing.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ensureActive()
             error = (e as? ApiException)?.message ?: "评论加载失败，请检查网络。"
         }
-        request = null
     }
 
     val total = page?.total ?: video.comments
@@ -325,33 +360,36 @@ private fun CommentSheet(video: VideoItem, shown: Boolean, dismiss: () -> Unit) 
         val result = page
         val failure = error
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 480.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            items(result?.comments.orEmpty(), key = { it.id }) { comment ->
-                Column(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(comment.author, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        if (comment.likes > 0) Text("♡ ${compactCount(comment.likes)}", style = MiuixTheme.textStyles.footnote2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            items(result?.comments.orEmpty(), key = { "comment:${it.id}" }, contentType = { "comment" }) { comment ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AuthorLink(comment.userId, comment.secUserId, comment.author, comment.avatarUrl, showName = false)
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(comment.author, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            if (comment.likes > 0) Text("♡ ${compactCount(comment.likes)}", style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
+                        Text(comment.text, modifier = Modifier.padding(top = 4.dp), style = MiuixTheme.textStyles.body1)
                     }
-                    Text(comment.text, modifier = Modifier.padding(top = 4.dp), style = MiuixTheme.textStyles.body1)
                 }
             }
-            item {
+            item(key = "footer", contentType = "footer") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     when {
                         failure != null -> {
                             Text(failure, style = MiuixTheme.textStyles.body2)
-                            TextButton(text = "重试", onClick = { request = result?.cursor ?: 0L })
+                            TextButton(text = "重试", onClick = { error = null })
                         }
-                        result == null || request != null -> CircularProgressIndicator(size = 30.dp)
+                        result == null || result.hasMore -> CircularProgressIndicator(size = 30.dp)
                         result.comments.isEmpty() -> Text("还没有评论", style = MiuixTheme.textStyles.body1)
-                        result.hasMore -> TextButton(text = "加载更多评论", onClick = { request = result.cursor })
-                        result.note != null -> Text(
-                            result.note,
+                        else -> Text(
+                            result.note ?: "没有更多评论了",
                             style = MiuixTheme.textStyles.footnote2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )

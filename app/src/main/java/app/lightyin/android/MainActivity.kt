@@ -320,6 +320,7 @@ internal fun VideoFeed(
 
 @Composable
 private fun VideoCard(video: VideoItem, onClick: () -> Unit) {
+    val context = LocalContext.current
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         cornerRadius = 16.dp,
@@ -354,15 +355,22 @@ private fun VideoCard(video: VideoItem, onClick: () -> Unit) {
             )
             Spacer(Modifier.height(9.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (video.avatarUrl.isNotBlank()) {
-                    AsyncImage(model = video.avatarUrl, contentDescription = "作者头像", modifier = Modifier.size(24.dp).clip(CircleShape), contentScale = ContentScale.Crop)
-                } else {
-                    Box(Modifier.size(24.dp).clip(CircleShape).background(MiuixTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                        Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Profile), contentDescription = null, modifier = Modifier.size(15.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                val authorModifier = Modifier.then(
+                    if (video.userId.isNotBlank() || video.secUserId.isNotBlank()) Modifier.clickable {
+                        UserDetailActivity.open(context, video.userId, video.secUserId, video.author, video.avatarUrl)
+                    } else Modifier,
+                )
+                Row(modifier = authorModifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    if (video.avatarUrl.isNotBlank()) {
+                        AsyncImage(model = video.avatarUrl, contentDescription = "打开作者主页", modifier = Modifier.size(24.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                    } else {
+                        Box(Modifier.size(24.dp).clip(CircleShape).background(MiuixTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                            Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Profile), contentDescription = "打开作者主页", modifier = Modifier.size(15.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
                     }
+                    Spacer(Modifier.width(6.dp))
+                    Text(text = video.author, style = MiuixTheme.textStyles.footnote2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 }
-                Spacer(Modifier.width(6.dp))
-                Text(text = video.author, style = MiuixTheme.textStyles.footnote2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.LikeSelected), contentDescription = "点赞数", modifier = Modifier.size(15.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 Spacer(Modifier.width(3.dp))
                 Text(text = compactCount(video.likes), style = MiuixTheme.textStyles.footnote2)

@@ -6,7 +6,6 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -25,6 +24,8 @@ data class VideoItem(
     val playUrl: String,
     val aspectRatio: Float = 0.78f,
     val pageUrl: String = "",
+    val userId: String = "",
+    val secUserId: String = "",
 )
 
 data class FeedResult(
@@ -33,13 +34,22 @@ data class FeedResult(
     val cursor: Long = 0L,
     val hasMore: Boolean = false,
 )
-data class CommentItem(val id: String, val author: String, val text: String, val likes: Long)
+data class CommentItem(
+    val id: String,
+    val author: String,
+    val text: String,
+    val likes: Long,
+    val userId: String = "",
+    val secUserId: String = "",
+    val avatarUrl: String = "",
+)
 data class CommentPage(
     val comments: List<CommentItem>,
     val total: Long?,
     val cursor: Long,
     val hasMore: Boolean,
     val note: String? = null,
+    val fromWeb: Boolean = false,
 )
 
 data class DiscoverCategory(val title: String, val channel: String, val subtitle: String, val image: String)
@@ -61,25 +71,12 @@ object DouyinApi {
     private const val ARGUS_DEVICE_MODEL = "NX551J"
     private const val PREFS_DEVICE = "device_identity"
     private const val PREFS_SESSION = "account_session"
-    private const val PASSPORT_COOLDOWN_UNTIL_KEY = "passport_cooldown_until_ms"
     private const val PASSPORT_SDK_VERSION = "50336"
     private const val SMS_TYPE_LOGIN = 24
-    /** 所有接口共用的最小请求间隔，避免快速滑动/连点形成突发流量。 */
-    private const val MIN_REQUEST_INTERVAL_MS = 1_200L
-    private const val COOLDOWN_MAX_SECONDS = 1_800
-    private const val RATE_LIMIT_COOLDOWN_SECONDS = 1_800
     private const val SEND_CODE_PATH = "/passport/mobile/send_code/v1/"
     private const val SMS_LOGIN_PATH = "/passport/mobile/sms_login/"
 
     @Volatile private var appContext: Context? = null
-    private val paceLock = Any()
-    private var lastRequestAt = 0L
-    private val cooldownLock = Any()
-    private var cooldownUntilMs = 0L
-    private var cooldownStrikes = 0
-    private val passportLock = Any()
-    private var passportCooldownUntilMs = 0L
-    private var passportStrikes = 0
     private val cookieLock = Any()
     private var cookieCache: Map<String, String>? = null
 
@@ -99,11 +96,6 @@ object DouyinApi {
     fun resetDeviceIdentity() {
         val context = appContext ?: return
         DeviceRegistration.reset(context)
-        synchronized(cooldownLock) {
-            cooldownUntilMs = 0L
-            cooldownStrikes = 0
-        }
-        synchronized(paceLock) { lastRequestAt = 0L }
     }
 
     fun logout() {
@@ -139,13 +131,14 @@ object DouyinApi {
         requestFeed(path = "/yumme/v2/feed/", channel = "dual_col_feed", host = HOST,
             refreshIndex = refreshIndex, maxCursor = maxCursor)
 
-    suspend fun comments(awemeId: String, cursor: Long = 0L, count: Int = 20): CommentPage {
-        if (isCoolingDown()) return webComments(awemeId, cursor)
+    suspend fun comments(awemeId: String, cursor: Long = 0L, count: Int = 20, fromWeb: Boolean = false): CommentPage {
+        if (fromWeb) return webComments(awemeId, cursor)
         return try {
             mobileComments(awemeId, cursor, count)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (cursor > 0L) throw e
             // App 的评论接口被风控时（空响应 + 滑块），退回到无需签名的公开网页接口，
             // 至少能展示前 10 条热门评论，而不是整个评论区都不可用。
             try {
@@ -171,8 +164,16 @@ object DouyinApi {
             val item = element.asJsonObject
             val user = item.obj("user")
             val text = item.string("text")?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
-            CommentItem(item.string("cid")?.takeIf { it.isNotBlank() } ?: "$awemeId:$cursor:$index",
-                user?.string("nickname") ?: "抖音精选用户", text, item.long("digg_count") ?: 0L)
+            CommentItem(
+                id = item.string("cid")?.takeIf { it.isNotBlank() } ?: "$awemeId:$cursor:$index",
+                author = user?.string("nickname") ?: "抖音精选用户",
+                text = text,
+                likes = item.long("digg_count") ?: 0L,
+                userId = user?.string("uid").orEmpty(),
+                secUserId = user?.string("sec_uid").orEmpty(),
+                avatarUrl = user?.obj("avatar_thumb")?.firstUrl()
+                    ?: user?.obj("avatar_medium")?.firstUrl().orEmpty(),
+            )
         }.distinctBy { it.id }
         val next = root.long("cursor") ?: 0L
         return CommentPage(comments, root.long("total"), next,
@@ -184,7 +185,6 @@ object DouyinApi {
      */
     private suspend fun webComments(awemeId: String, cursor: Long): CommentPage = withContext(Dispatchers.IO) {
         if (cursor > 0L) return@withContext CommentPage(emptyList(), null, cursor, hasMore = false)
-        paceRequest()
         val query = encodeQuery(linkedMapOf(
             "aweme_id" to awemeId,
             "cursor" to "0",
@@ -221,10 +221,14 @@ object DouyinApi {
                     author = item.obj("user")?.string("nickname")?.takeIf { it.isNotBlank() } ?: "抖音用户",
                     text = text,
                     likes = item.long("digg_count") ?: 0L,
+                    userId = item.obj("user")?.string("uid").orEmpty(),
+                    secUserId = item.obj("user")?.string("sec_uid").orEmpty(),
+                    avatarUrl = item.obj("user")?.obj("avatar_thumb")?.firstUrl()
+                        ?: item.obj("user")?.obj("avatar_medium")?.firstUrl().orEmpty(),
                 )
             }.distinctBy { it.id }
             CommentPage(comments, null, 0L, hasMore = false,
-                note = if (comments.isNotEmpty()) "当前展示公开评论接口的前 10 条评论。" else null)
+                note = if (comments.isNotEmpty()) "当前展示公开评论接口的评论。" else null, fromWeb = true)
         } finally {
             connection.disconnect()
         }
@@ -237,7 +241,6 @@ object DouyinApi {
     suspend fun sendSmsCode(mobile: String): PassportResult {
         val phone = mobile.trim()
         if (!isValidMobile(phone)) return PassportResult(false, "请输入正确的 11 位手机号。")
-        passportCooldownResult()?.let { return it }
         return try {
             val params = passportQueryParams()
             val form = linkedMapOf(
@@ -250,7 +253,6 @@ object DouyinApi {
             val response = execute(ACCOUNT_HOST + SEND_CODE_PATH, params,
                 method = "POST", form = form, account = true)
             parsePassportResult(response.body, successMessage = "验证码已发送，请查收短信。")
-                .also { if (it.ok) resetPassportCooldown() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
@@ -266,7 +268,6 @@ object DouyinApi {
         val smsCode = code.trim()
         if (!isValidMobile(phone)) return PassportResult(false, "请输入正确的 11 位手机号。")
         if (smsCode.isBlank()) return PassportResult(false, "请输入短信验证码。")
-        passportCooldownResult()?.let { return it }
         return try {
             val params = passportQueryParams()
             val form = linkedMapOf(
@@ -278,7 +279,6 @@ object DouyinApi {
                 method = "POST", form = form, account = true)
             val result = parsePassportResult(response.body, successMessage = "登录成功。")
             if (result.ok) {
-                resetPassportCooldown()
                 val cookies = loadCookies()
                 if (cookies["sessionid"].isNullOrBlank() && cookies["sid_tt"].isNullOrBlank() &&
                     cookies["sessionid_ss"].isNullOrBlank()
@@ -365,6 +365,23 @@ object DouyinApi {
             hasMore = root.hasMore(default = false) && items.isNotEmpty())
     }
 
+    suspend fun userProfile(userId: String, secUserId: String): JsonObject {
+        val params = commonParams().apply {
+            if (userId.isNotBlank()) put("user_id", userId)
+            if (secUserId.isNotBlank()) put("sec_user_id", secUserId)
+            put("is_cold_start", "0")
+            put("is_after_login", "0")
+            put("from", "0")
+            put("auto_landing_tab", "0")
+            put("scene", "9")
+        }
+        val root = parseRoot(get("$HOST/yumme/v1/user/profile/other/", params))
+        if ((root.int("status_code") ?: 0) != 0 || root.obj("user") == null) {
+            throw ApiException(root.string("status_msg")?.takeIf { it.isNotBlank() } ?: "作者资料加载失败")
+        }
+        return root
+    }
+
     private suspend fun requestFeed(path: String, channel: String, host: String,
                                     refreshIndex: Int = 1, maxCursor: Long = 0L): FeedResult {
         val params = commonParams().apply {
@@ -406,11 +423,7 @@ object DouyinApi {
 
     private data class HttpResult(val body: String, val headers: Map<String, List<String>>)
 
-    /**
-     * 所有接口统一的请求入口：节流、冷却、设备身份、Cookie、签名和风控响应处理都在这里。
-     * 返回 200 空体或带 X-Vc-Bdturing-Parameters 时立即抛 ApiException 并进入冷却，
-     * 不自动重试，避免把「滑块」刷成更长时间的封禁。
-     */
+    /** 所有接口统一的请求入口：设备身份、Cookie、签名和服务端错误处理都在这里。 */
     private suspend fun execute(
         baseUrl: String,
         params: LinkedHashMap<String, String>,
@@ -420,8 +433,6 @@ object DouyinApi {
         extraHeaders: Map<String, String> = emptyMap(),
         account: Boolean = false,
     ): HttpResult = withContext(Dispatchers.IO) {
-        ensureNotCoolingDown()
-        paceRequest()
         val context = appContext ?: error("设备信息尚未初始化")
         val host = baseUrl.substringBefore('/')
         val path = "/" + baseUrl.substringAfter('/', "")
@@ -476,96 +487,13 @@ object DouyinApi {
                 .associate { it.key!! to it.value }
             if (account) saveResponseCookies(headers)
             val body = bytes.toString(Charsets.UTF_8)
-            val blocked = connection.getHeaderField("X-Vc-Bdturing-Parameters") != null
-            if (body.isBlank() && (blocked || !account)) {
-                val wait = startCooldown(if (blocked) 90 else 60)
-                val reason = if (blocked) "抖音触发了安全校验（滑块）" else "抖音接口返回了空响应，可能已被限流"
-                throw ApiException("$reason，已暂停请求 ${wait} 秒；频繁刷新会加重限制，请稍后再试。", retryAfterSeconds = wait)
-            }
             if (status !in 200..299) {
                 throw ApiException("抖音接口返回 HTTP $status，请稍后再试。")
             }
-            resetCooldownStrikes()
             HttpResult(body, headers)
         } finally {
             connection.disconnect()
         }
-    }
-
-    private fun ensureNotCoolingDown() {
-        val remaining = synchronized(cooldownLock) { cooldownUntilMs - System.currentTimeMillis() }
-        if (remaining > 0) {
-            val seconds = ((remaining + 999) / 1000).toInt()
-            throw ApiException("请求过于频繁，已暂停 ${seconds} 秒，请稍后再试。", retryAfterSeconds = seconds)
-        }
-    }
-
-    private fun isCoolingDown(): Boolean =
-        synchronized(cooldownLock) { cooldownUntilMs > System.currentTimeMillis() }
-
-    private fun startCooldown(seconds: Int): Int {
-        synchronized(cooldownLock) {
-            cooldownStrikes = (cooldownStrikes + 1).coerceAtMost(4)
-            val wait = (seconds.coerceAtLeast(30).toLong() * (1L shl (cooldownStrikes - 1)))
-                .coerceAtMost(COOLDOWN_MAX_SECONDS.toLong())
-            cooldownUntilMs = maxOf(cooldownUntilMs, System.currentTimeMillis() + wait * 1000L)
-            return wait.toInt()
-        }
-    }
-
-    private fun passportCooldownResult(): PassportResult? {
-        val now = System.currentTimeMillis()
-        // 冷却跨进程保留，避免用户重启 App 后立刻再次点击发码，把 30 分钟限制刷新成更长的封禁。
-        val storedUntil = appContext?.getSharedPreferences(PREFS_DEVICE, Context.MODE_PRIVATE)
-            ?.getLong(PASSPORT_COOLDOWN_UNTIL_KEY, 0L) ?: 0L
-        val remaining = synchronized(passportLock) {
-            if (storedUntil > passportCooldownUntilMs) passportCooldownUntilMs = storedUntil
-            passportCooldownUntilMs - now
-        }
-        if (remaining <= 0) return null
-        val seconds = ((remaining + 999) / 1000).toInt()
-        return PassportResult(false, "访问太频繁，请等待约 $seconds 秒后再试；期间请勿连续点击。", seconds)
-    }
-
-    private fun startPassportCooldown(seconds: Int): Int {
-        synchronized(passportLock) {
-            passportStrikes = (passportStrikes + 1).coerceAtMost(4)
-            val wait = (seconds.coerceAtLeast(30).toLong() * (1L shl (passportStrikes - 1)))
-                .coerceAtMost(COOLDOWN_MAX_SECONDS.toLong())
-            val until = maxOf(passportCooldownUntilMs, System.currentTimeMillis() + wait * 1000L)
-            passportCooldownUntilMs = until
-            appContext?.getSharedPreferences(PREFS_DEVICE, Context.MODE_PRIVATE)
-                ?.edit()?.putLong(PASSPORT_COOLDOWN_UNTIL_KEY, until)?.apply()
-            return wait.toInt()
-        }
-    }
-
-    private fun resetPassportCooldown() {
-        synchronized(passportLock) {
-            passportCooldownUntilMs = 0L
-            passportStrikes = 0
-        }
-        appContext?.getSharedPreferences(PREFS_DEVICE, Context.MODE_PRIVATE)
-            ?.edit()?.remove(PASSPORT_COOLDOWN_UNTIL_KEY)?.apply()
-    }
-
-    private fun resetCooldownStrikes() {
-        synchronized(cooldownLock) {
-            if (System.currentTimeMillis() >= cooldownUntilMs) {
-                cooldownStrikes = 0
-                cooldownUntilMs = 0L
-            }
-        }
-    }
-
-    private suspend fun paceRequest() {
-        val waitMs = synchronized(paceLock) {
-            val now = System.currentTimeMillis()
-            val wait = (lastRequestAt + MIN_REQUEST_INTERVAL_MS - now).coerceAtLeast(0L)
-            lastRequestAt = now + wait
-            wait
-        }
-        if (waitMs > 0) delay(waitMs)
     }
 
     private fun parsePassportResult(text: String, successMessage: String): PassportResult {
@@ -579,8 +507,7 @@ object DouyinApi {
         ).firstOrNull { it.isNotBlank() && !it.equals("success", ignoreCase = true) }
         val verify = nonEmptyVerifyConf(root) ?: nonEmptyVerifyConf(data)
         if (verify == true) {
-            val wait = startPassportCooldown(60)
-            return PassportResult(false, "抖音要求完成安全验证（滑块），已暂停 ${wait} 秒；轻音暂无法自动通过，请稍后再试。", wait)
+            return PassportResult(false, "抖音要求完成安全验证（滑块）；轻音暂无法自动通过，请稍后再试。")
         }
         if (errorCode == null &&
             (root.string("message").equals("error", ignoreCase = true) || root.has("error"))
@@ -591,9 +518,7 @@ object DouyinApi {
             return PassportResult(true, successMessage)
         }
         if (errorCode == 7) {
-            // 官方排查说明建议「访问太频繁」后等待约 30 分钟，期间不要重复请求。
-            val wait = startPassportCooldown(RATE_LIMIT_COOLDOWN_SECONDS)
-            return PassportResult(false, "访问太频繁，请等待约 30 分钟后再试；期间请勿连续点击。", wait)
+            return PassportResult(false, description ?: "抖音提示访问太频繁，请稍后重试。")
         }
         val message = when (errorCode) {
             2156 -> "系统繁忙（2156），请稍后再试。"
@@ -715,6 +640,8 @@ object DouyinApi {
             playUrl = video.obj("play_addr")?.firstUrl().orEmpty(),
             aspectRatio = video.ratio() ?: video.obj("cover")?.ratio() ?: 0.78f,
             pageUrl = "https://www.iesdouyin.com/share/video/$id/",
+            userId = author?.string("uid").orEmpty(),
+            secUserId = author?.string("sec_uid").orEmpty(),
         )
     }
 

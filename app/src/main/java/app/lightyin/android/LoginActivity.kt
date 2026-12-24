@@ -22,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -82,20 +80,12 @@ private fun LoginPage(onBack: () -> Unit, onOfficialLogin: () -> Unit) {
     val codeState = rememberTextFieldState()
     var sending by remember { mutableStateOf(false) }
     var loggingIn by remember { mutableStateOf(false) }
-    var countdown by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var messageOk by remember { mutableStateOf(false) }
     var loggedIn by remember { mutableStateOf(DouyinApi.isLoggedIn()) }
 
-    LaunchedEffect(countdown) {
-        if (countdown > 0) {
-            delay(1_000)
-            countdown -= 1
-        }
-    }
-
     fun requestCode() {
-        if (sending || countdown > 0) return
+        if (sending || loggingIn) return
         scope.launch {
             sending = true
             message = null
@@ -103,7 +93,6 @@ private fun LoginPage(onBack: () -> Unit, onOfficialLogin: () -> Unit) {
             sending = false
             message = result.message
             messageOk = result.ok
-            if (result.ok) countdown = 60 else if (result.retryAfterSeconds > 0) countdown = result.retryAfterSeconds
         }
     }
 
@@ -118,9 +107,6 @@ private fun LoginPage(onBack: () -> Unit, onOfficialLogin: () -> Unit) {
             messageOk = result.ok
             if (result.ok) {
                 loggedIn = true
-                countdown = 0
-            } else if (result.retryAfterSeconds > 0) {
-                countdown = result.retryAfterSeconds
             }
         }
     }
@@ -145,7 +131,7 @@ private fun LoginPage(onBack: () -> Unit, onOfficialLogin: () -> Unit) {
             Text("手机号验证码登录", style = MiuixTheme.textStyles.title2)
             Spacer(Modifier.height(6.dp))
             Text(
-                "使用抖音精选 App 的通行证接口发送验证码；请求被频控时，请等待提示的秒数后再试。",
+                "使用抖音精选 App 的通行证接口发送验证码；服务端若拒绝请求，会显示返回原因。",
                 style = MiuixTheme.textStyles.body2,
             )
             Spacer(Modifier.height(16.dp))
@@ -170,10 +156,9 @@ private fun LoginPage(onBack: () -> Unit, onOfficialLogin: () -> Unit) {
                 ActionText(
                     text = when {
                         sending -> "发送中…"
-                        countdown > 0 -> "重新获取(${formatCountdown(countdown)})"
                         else -> "获取验证码"
                     },
-                    enabled = !sending && !loggingIn && countdown == 0,
+                    enabled = !sending && !loggingIn,
                     onClick = ::requestCode,
                 )
             }
@@ -222,10 +207,6 @@ private fun LoginPage(onBack: () -> Unit, onOfficialLogin: () -> Unit) {
         }
     }
 }
-
-private fun formatCountdown(seconds: Int): String =
-    if (seconds >= 60) "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
-    else "${seconds}s"
 
 @Composable
 private fun ActionText(
